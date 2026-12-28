@@ -1,3 +1,8 @@
+# Start vxmeta-reidentify when the machine may have become a new one. It asks vxmeta first
+# and changes nothing when the instance is the same, so starting it too often is harmless.
+#
 # The kernel's vmgenid driver sends a change event with NEW_VMGENID=1 when the VM
 # generation id changes, as it does in every fork of a virtax machine.
 ACTION=="change", ENV{NEW_VMGENID}=="1", RUN+="/usr/bin/systemctl --no-block start vxmeta-reidentify.service"
+# A fork of an efi machine also gets a new network card; this covers kernels without vmgenid.
+ACTION=="add", SUBSYSTEM=="net", KERNEL!="lo", RUN+="/usr/bin/systemctl --no-block start vxmeta-reidentify.service"
