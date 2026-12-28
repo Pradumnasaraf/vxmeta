@@ -1,0 +1,12 @@
+[Unit]
+Description=Give this virtax machine its own identity after a fork
+Documentation=https://github.com/Pradumnasaraf/vxmeta
+After=network-online.target cloud-init.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vxmeta-reidentify
+
+[Install]
+WantedBy=multi-user.target
