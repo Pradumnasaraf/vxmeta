@@ -22,18 +22,26 @@ since() { printf '%.1f' "$(echo "$(now) - $1" | bc)"; }
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
 range=$(vx range list --json | jq -r '.ranges[] | select(.use == "ports") | .name' | head -n 1)
 
-# ssh_port MACHINE: a public port to the machine's SSH server.
+# ssh_port MACHINE: a public port to the machine's SSH server, as ADDRESS:PORT.
 ssh_port() {
 	local id
 	id=$(vx port allocate "$range" tcp --to "$1:eth0:22" --json | jq -r .id)
-	vx port get "$id" --json | jq -r .port
+	vx port get "$id" --json | jq -r '"\(.address):\(.port)"'
 }
 
-# on PORT COMMAND: run a command in the machine behind the port, as the image's user.
+# on ADDRESS:PORT COMMAND: run a command in the machine behind the port, as the image's user.
 on() {
-	local port=$1
+	local at=$1
 	shift
-	ssh "${ssh_opts[@]}" -p "$port" "debian@$HOST_ADDR" "$@"
+	ssh "${ssh_opts[@]}" -p "${at##*:}" "debian@${at%:*}" "$@"
+}
+
+# explain MACHINE ADDRESS:PORT: what a failed check needs to be understood.
+explain() {
+	vx machine get "$1" || true
+	vx port list || true
+	nc -vz -w 3 "${2%:*}" "${2##*:}" || true
+	timeout 20 script -qfec "vx machine console $1" /dev/null </dev/null | tail -n 60 || true
 }
 
 # wait_for SECONDS PORT COMMAND: until the command succeeds in the machine.
@@ -74,7 +82,7 @@ start=$(now)
 origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 2 --memory 2G \
 	--block "seed=$seed1" --net "eth0=$net" --wait --json | jq -r .id)
 port=$(ssh_port "$origin")
-wait_for 300 "$port" true || fail "web-1: no SSH after 300 s"
+wait_for 300 "$port" true || { explain "$origin" "$port"; fail "web-1: no SSH after 300 s"; }
 boot_seconds=$(since "$start")
 on "$port" 'cloud-init status --wait --long' || fail "web-1: cloud-init did not finish cleanly"
 wait_for 60 "$port" 'test -f /var/lib/vxmeta/identity.json' || fail "web-1: the agent recorded nothing"
@@ -115,7 +123,7 @@ for i in $(seq 1 "$forks"); do
 		--block "seed=$seedn" --net "eth0=$net" --wait --json | jq -r .id)
 	port=$(ssh_port "$fork")
 	wait_for 60 "$port" "test \"\$($recorded_instance)\" = $fork" ||
-		fail "$name: the agent did not renew its identity in 60 s"
+		{ explain "$fork" "$port"; fail "$name: the agent did not renew its identity in 60 s"; }
 	read -r instance machine_id key host < <(facts "$port")
 	renewed=$(on "$port" 'sudo journalctl -u vxmeta-reidentify -o cat | grep -o "renewed in [0-9]* ms" | tail -n 1' || true)
 	[[ $host == "$name" ]] || fail "$name: host name $host"
