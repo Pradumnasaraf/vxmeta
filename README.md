@@ -32,7 +32,8 @@ VM generation id, and the guest kernel reseeds its random pool. It does not touc
 ([docs: build/fork](https://docs.virtax.dev/build/fork.md)). vxmeta's agent renews them: when
 udev sees the new generation id, it asks vxmeta who the machine is now, and when that is a
 new instance it writes a new machine id, makes new SSH host keys, sets the host name to the
-fork's name and steps the clock.
+fork's name and steps the clock. udev also starts it when the fork's new network card
+appears, for guest kernels without the `vmgenid` driver.
 
 ## Use it
 
@@ -89,9 +90,10 @@ Unit tests cover the HTTP answers, profile choice and the user-data document:
 - **The agent is installed through user-data.** It is a short Python script with no
   dependencies, since every image that runs cloud-init has Python 3. An image without
   cloud-init gets nothing from vxmeta.
-- **The fork is noticed through the VM generation id.** The kernel's `vmgenid` driver sends
-  a udev event when it changes; a guest kernel without the driver renews nothing until its
-  next boot, when the agent runs again.
+- **The fork is noticed through udev**, on two events: the `vmgenid` driver's change event
+  when the VM generation id changes, and the new network card an `efi` fork is given. The
+  agent asks vxmeta before it changes anything, so either event alone is enough, and both
+  at once renew the identity once.
 - **cloud-init sees a new instance at a fork's next boot**, since the instance id is the
   machine id, and runs its per-instance modules once more there. That renews the SSH host
   keys a second time, which is harmless, and runs a profile's `runcmd` again, which may not
