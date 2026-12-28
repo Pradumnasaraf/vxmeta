@@ -1,0 +1,31 @@
+// The part of virtax's virtax.cluster.Hosted service that vxmeta calls, cut down from
+// cluster/proto/virtax/cluster/hosted.proto and cluster.proto in github.com/boxd-sh/virtax
+// (Apache-2.0, see the crate virtax-cluster-proto). The package, service, method and field
+// numbers are virtax's own, so the wire format is the same; fields vxmeta does not read are
+// left out and skipped when decoded.
+syntax = "proto3";
+
+package virtax.cluster;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Pradumnasaraf/vxmeta/internal/hostedpb";
+
+// What a worker answers the host services it runs, on the socket it names with --worker=.
+service Hosted {
+  // The machine on this worker that has the address; NoSuchCaller when none has.
+  rpc WhoIs(WhoIsRequest) returns (Placed);
+}
+
+message WhoIsRequest {
+  string address = 1;
+}
+
+message Placed {
+  string id = 1;
+  string name = 10;
+  map<string, string> labels = 11;
+  google.protobuf.Timestamp made = 13;
+  // The point the machine started from, when it did.
+  optional string from = 14;
+}

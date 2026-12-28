@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""Give this machine its own identity when virtax has made it a new machine.
+
+A fork of a virtax machine resumes the memory and disks of the machine it was captured
+from, so it starts as a copy of that machine: the same /etc/machine-id, SSH host keys
+and host name. The kernel reseeds its random pool when the VM generation id changes,
+but nothing else is renewed. This script asks vxmeta who the machine is now and, when
+the answer is a different instance than the one recorded, renews what has to be unique.
+
+It runs at boot and whenever udev sees a new VM generation id. It uses only the Python
+standard library, since every image that runs cloud-init has python3.
+"""
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+IDENTITY_URL = "http://169.254.169.254/vxmeta/v1/identity"
+STATE_DIR = "/var/lib/vxmeta"
+STATE_FILE = os.path.join(STATE_DIR, "identity.json")
+SSH_DIR = "/etc/ssh"
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def fetch_identity(attempts=50, delay=0.1):
+    """Ask vxmeta who this machine is. A fork's network comes back over DHCP after it
+    resumes, so the first tries can fail; give it a few seconds."""
+    last_error = None
+    for _ in range(attempts):
+        try:
+            with urllib.request.urlopen(IDENTITY_URL, timeout=1) as response:
+                return json.load(response)
+        except OSError as error:
+            last_error = error
+            time.sleep(delay)
+    raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {last_error}")
+
+
+def recorded_identity():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def record(identity):
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(identity, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, STATE_FILE)
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+def try_run(*command):
+    """Run a command that only applies to some images, such as a service that may not
+    be installed."""
+    subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def renew_machine_id():
+    # systemd-machine-id-setup would derive the id from the SMBIOS product UUID, which a
+    # fork shares with its origin, so write a random one instead.
+    machine_id = secrets.token_hex(16)
+    tmp = "/etc/machine-id.tmp"
+    with open(tmp, "w") as f:
+        f.write(machine_id + "\n")
+    os.chmod(tmp, 0o444)
+    os.replace(tmp, "/etc/machine-id")
+    if os.path.isfile("/var/lib/dbus/machine-id") and not os.path.islink("/var/lib/dbus/machine-id"):
+        with open("/var/lib/dbus/machine-id", "w") as f:
+            f.write(machine_id + "\n")
+    # journald keeps its files under the machine id; start a new directory for this one.
+    try_run("systemctl", "restart", "systemd-journald")
+
+
+def renew_ssh_host_keys():
+    for name in os.listdir(SSH_DIR):
+        if name.startswith("ssh_host_") and ("_key" in name):
+            os.remove(os.path.join(SSH_DIR, name))
+    run("ssh-keygen", "-A")
+    # Sessions already open keep their connection; new ones see the new keys.
+    try_run("systemctl", "try-reload-or-restart", "ssh", "sshd")
+
+
+def set_hostname(hostname):
+    run("hostnamectl", "set-hostname", hostname)
+    with open("/etc/hosts") as f:
+        lines = f.read().splitlines()
+    lines = [line for line in lines if not line.startswith("127.0.1.1")]
+    # Debian and Ubuntu name the host on a 127.0.1.1 line just after localhost's.
+    after = next((i + 1 for i, line in enumerate(lines) if line.startswith("127.0.0.1")), 0)
+    lines.insert(after, f"127.0.1.1 {hostname}")
+    tmp = "/etc/hosts.tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, "/etc/hosts")
+
+
+def step_clock():
+    # The fork resumes with the origin's clock as it was when the point was taken.
+    try_run("chronyc", "makestep")
+    try_run("systemctl", "try-restart", "systemd-timesyncd")
+
+
+def main():
+    start = time.monotonic()
+    identity = fetch_identity()
+    known = recorded_identity()
+    if known is None:
+        # First boot: cloud-init has just made this machine's keys and ids itself.
+        record(identity)
+        log(f"vxmeta: recorded {identity['instance_id']} at first boot")
+        return 0
+    if known.get("instance_id") == identity["instance_id"]:
+        log(f"vxmeta: still {identity['instance_id']}, nothing to renew")
+        return 0
+
+    renew_machine_id()
+    renew_ssh_host_keys()
+    set_hostname(identity["hostname"])
+    step_clock()
+    record(identity)
+    took_ms = (time.monotonic() - start) * 1000
+    log(
+        f"vxmeta: {known['instance_id']} -> {identity['instance_id']} "
+        f"({socket.gethostname()}), renewed in {took_ms:.0f} ms"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0:
+        sys.exit("vxmeta-reidentify must run as root")
+    sys.exit(main())

@@ -1,0 +1,3 @@
+# The kernel's vmgenid driver sends a change event with NEW_VMGENID=1 when the VM
+# generation id changes, as it does in every fork of a virtax machine.
+ACTION=="change", ENV{NEW_VMGENID}=="1", RUN+="/usr/bin/systemctl --no-block start vxmeta-reidentify.service"
