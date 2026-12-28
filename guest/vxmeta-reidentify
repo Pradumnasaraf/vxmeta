@@ -27,7 +27,14 @@ SSH_DIR = "/etc/ssh"
 
 
 def log(message):
+    """Log to the journal (standard output) and to the kernel log, which the machine's
+    serial console shows: `vx machine console` sees what happened without a login."""
     print(message, flush=True)
+    try:
+        with open("/dev/kmsg", "w") as kmsg:
+            kmsg.write(f"vxmeta: {message}\n")
+    except OSError:
+        pass
 
 
 def fetch_identity(attempts=50, delay=0.1):
@@ -119,15 +126,16 @@ def step_clock():
 
 def main():
     start = time.monotonic()
+    log("asking vxmeta who this machine is")
     identity = fetch_identity()
     known = recorded_identity()
     if known is None:
         # First boot: cloud-init has just made this machine's keys and ids itself.
         record(identity)
-        log(f"vxmeta: recorded {identity['instance_id']} at first boot")
+        log(f"recorded {identity['instance_id']} at first boot")
         return 0
     if known.get("instance_id") == identity["instance_id"]:
-        log(f"vxmeta: still {identity['instance_id']}, nothing to renew")
+        log(f"still {identity['instance_id']}, nothing to renew")
         return 0
 
     renew_machine_id()
@@ -137,7 +145,7 @@ def main():
     record(identity)
     took_ms = (time.monotonic() - start) * 1000
     log(
-        f"vxmeta: {known['instance_id']} -> {identity['instance_id']} "
+        f"{known['instance_id']} -> {identity['instance_id']} "
         f"({socket.gethostname()}), renewed in {took_ms:.0f} ms"
     )
     return 0
