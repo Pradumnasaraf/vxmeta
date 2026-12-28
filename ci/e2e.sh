@@ -56,10 +56,17 @@ wait_for() {
 	done
 }
 
+# record_console MACHINE: keep what the machine's serial console prints, from now on, in
+# console-MACHINE.log. The console shows only what is printed while it is attached.
+record_console() {
+	script -qfec "vx machine console $1" /dev/null </dev/null >"console-$1.log" 2>&1 &
+}
+
 # explain MACHINE: what a failed check needs to be understood.
 explain() {
 	vx machine get "$1" || true
-	timeout 20 script -qfec "vx machine console $1" /dev/null </dev/null | tail -n 60 || true
+	echo "--- console of $1"
+	sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "console-$1.log" 2>/dev/null | tr -d '\r' | tail -n 80 || true
 }
 
 # The guest has python3 (cloud-init needs it) but no jq.
@@ -90,6 +97,7 @@ vx disk wait "$seed1"
 start=$(now)
 origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 2 --memory 2G \
 	--block "seed=$seed1" --net "eth0=$net" --wait --json | jq -r .id)
+record_console "$origin"
 at=$(address "$origin")
 wait_for 300 "$at" true || { explain "$origin"; fail "web-1: no SSH after 300 s"; }
 boot_seconds=$(since "$start")
@@ -130,6 +138,7 @@ for i in $(seq 1 "$forks"); do
 	vx disk wait "$seedn"
 	fork=$(vx machine create "$boot" --point "$point" --name "$name" \
 		--block "seed=$seedn" --net "eth0=$net" --wait --json | jq -r .id)
+	record_console "$fork"
 	at=$(address "$fork")
 	wait_for 60 "$at" "test \"\$($recorded_instance)\" = $fork" ||
 		{ explain "$fork"; fail "$name: the agent did not renew its identity in 60 s"; }
