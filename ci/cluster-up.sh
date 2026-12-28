@@ -30,6 +30,17 @@ grep -E '^CONFIG_MAPPING_DIRTY_HELPERS=' "/boot/config-$(uname -r)"
 echo "card=$card addr=$addr"
 endgroup
 
+group "disk room"
+# A worker keeps 20 GiB free on the file system that holds /var/lib/virtax/storage, and
+# preflight refuses less. A runner ships about 14 GiB free; its preinstalled toolchains
+# are the bulk of the rest, and nothing here uses them.
+if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+	sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+		/opt/hostedtoolcache/CodeQL /usr/share/swift
+	df -h /
+fi
+endgroup
+
 group "ssh from this host to itself"
 # virtax-install sets up every node over SSH, this host included.
 mkdir -p ~/.ssh
