@@ -95,7 +95,9 @@ seed1=$(vx disk copy "$seed" --name web-1-seed --json | jq -r .id)
 vx disk wait "$boot"
 vx disk wait "$seed1"
 start=$(now)
-origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 2 --memory 2G \
+# A fork has its point's size. The runner gives machines about 7.6 GiB, so the origin, its
+# forks and the jump machine fit at 1 GiB each.
+origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 1 --memory 1G \
 	--block "seed=$seed1" --net "eth0=$net" --wait --json | jq -r .id)
 record_console "$origin"
 at=$(address "$origin")
