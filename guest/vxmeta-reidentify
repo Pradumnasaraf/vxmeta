@@ -225,6 +225,19 @@ def set_hostname(hostname):
     os.replace(tmp, "/etc/hosts")
 
 
+CLOUD_CFG = "/etc/cloud/cloud.cfg.d/99-vxmeta.cfg"
+
+
+def own_hostname():
+    """Keep cloud-init from setting the host name again. Every machine booted from vxmeta's
+    seed has the seed's instance id, so at a fork's next boot cloud-init finds the instance
+    it knows and sets the host name it cached, the origin's. From the first boot on, the
+    host name is this agent's to keep."""
+    with open(CLOUD_CFG, "w") as f:
+        f.write("# Written by vxmeta-reidentify: it keeps the host name across forks.\n")
+        f.write("preserve_hostname: true\n")
+
+
 def step_clock():
     # The fork resumes with the origin's clock as it was when the point was taken.
     try_run("chronyc", "makestep")
@@ -238,16 +251,22 @@ def main():
     known = recorded_identity()
     if known is None:
         # First boot: cloud-init has just made this machine's keys and ids itself.
+        own_hostname()
         record(identity)
         log(f"recorded {identity['instance_id']} at first boot")
         return 0
     if known.get("instance_id") == identity["instance_id"]:
-        log(f"still {identity['instance_id']}, nothing to renew")
+        if socket.gethostname() != identity["hostname"]:
+            set_hostname(identity["hostname"])
+            log(f"set the host name back to {identity['hostname']}")
+        else:
+            log(f"still {identity['instance_id']}, nothing to renew")
         return 0
 
     renew_machine_id()
     renew_ssh_host_keys()
     set_hostname(identity["hostname"])
+    own_hostname()
     step_clock()
     record(identity)
     took_ms = (time.monotonic() - start) * 1000

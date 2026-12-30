@@ -107,9 +107,11 @@ func TestUserDataJoinsTheProfileAndTheAgent(t *testing.T) {
 		from     netip.Addr
 		wantType string
 		wantBody string
+		wantHost string
+		wantKeys string
 	}{
-		{"cloud-config", web, "text/cloud-config", "packages: [nginx]"},
-		{"script", labeled, "text/x-shellscript", "echo db"},
+		{"cloud-config", web, "text/cloud-config", "packages: [nginx]", `"web-1"`, `["ssh-ed25519 AAAA web@example"]`},
+		{"script", labeled, "text/x-shellscript", "echo db", `"db-1"`, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := get(t, machines, tc.from, "/nocloud/user-data")
@@ -117,15 +119,24 @@ func TestUserDataJoinsTheProfileAndTheAgent(t *testing.T) {
 				t.Fatalf("status %d: %s", rec.Code, rec.Body)
 			}
 			parts := readParts(t, rec.Body.String())
-			if len(parts) != 2 {
-				t.Fatalf("got %d parts, want the profile's and the agent's", len(parts))
+			if len(parts) != 3 {
+				t.Fatalf("got %d parts, want the profile's, the identity and the agent's", len(parts))
 			}
 			if !strings.HasPrefix(parts[0].Header.Get("Content-Type"), tc.wantType) ||
 				!strings.Contains(parts[0].Body, tc.wantBody) {
-				t.Fatalf("first part %+v", parts[0])
+				t.Fatalf("profile part %+v", parts[0])
 			}
-			if parts[1].Body != agent || !strings.HasPrefix(parts[1].Header.Get("Merge-Type"), "list(append)") {
-				t.Fatalf("agent part %+v", parts[1])
+			if !strings.Contains(parts[1].Body, "hostname: "+tc.wantHost+"\n") ||
+				!strings.Contains(parts[1].Body, "ssh_authorized_keys: "+tc.wantKeys+"\n") {
+				t.Fatalf("identity part %+v", parts[1])
+			}
+			if parts[2].Body != agent {
+				t.Fatalf("agent part %+v", parts[2])
+			}
+			for _, p := range parts[1:] {
+				if !strings.HasPrefix(p.Header.Get("Merge-Type"), "list(append)") {
+					t.Fatalf("vxmeta's part does not append: %+v", p)
+				}
 			}
 		})
 	}

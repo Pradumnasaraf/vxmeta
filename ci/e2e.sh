@@ -6,7 +6,11 @@
 # Needs vx signed in and HOST_ADDR. Run cluster-up.sh and vxmeta-up.sh first.
 set -euo pipefail
 
-readonly image=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw
+# The image to boot: IMAGE_URL, its FORMAT (raw or qcow2) and the user its cloud-init makes
+# (GUEST_USER). Debian 12 unless given.
+readonly image=${IMAGE_URL:-https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw}
+readonly format=${FORMAT:-raw}
+readonly guest_user=${GUEST_USER:-debian}
 readonly forks=${FORKS:-3}
 summary=${GITHUB_STEP_SUMMARY:-/dev/stdout}
 
@@ -44,7 +48,7 @@ address() {
 # on ADDRESS COMMAND: run a shell command in the machine, as the image's user. The command
 # goes on standard input, so it needs no quoting for the two shells on the way.
 on() {
-	printf '%s\n' "$2" | vx machine exec "$jump" --no-terminal --input -- ssh "${ssh_opts[@]}" "debian@$1" sh
+	printf '%s\n' "$2" | vx machine exec "$jump" --no-terminal --input -- ssh "${ssh_opts[@]}" "$guest_user@$1" sh
 }
 
 # wait_for SECONDS ADDRESS COMMAND: until the command succeeds in the machine.
@@ -84,9 +88,15 @@ group "seed, system disk and jump machine"
 seed=$(./scripts/make-seed.sh)
 net=$(vx network create --name e2e --json | jq -r .id)
 start_jump "$net"
-system=$(vx disk from-url "$image" --name debian-12 --json | jq -r .id)
-vx disk wait "$system"
-vx disk grow "$system" 8G
+case $format in
+raw)
+	system=$(vx disk from-url "$image" --name system --json | jq -r .id)
+	vx disk wait "$system"
+	vx disk grow "$system" 8G
+	;;
+qcow2) system=$(./scripts/import-image.sh "$image" system 8) ;;
+*) fail "FORMAT=$format, want raw or qcow2" ;;
+esac
 endgroup
 
 group "boot web-1 with vxmeta"
@@ -124,9 +134,9 @@ endgroup
 seen_machine_ids=("$o_machine_id")
 seen_keys=("$o_key")
 {
-	echo "### vxmeta e2e"
+	echo "### vxmeta e2e: ${IMAGE_NAME:-Debian 12}"
 	echo
-	echo "Stock Debian 12 efi machine, create to SSH with vxmeta: **${boot_seconds} s**"
+	echo "Stock ${IMAGE_NAME:-Debian 12} efi machine, create to SSH with vxmeta: **${boot_seconds} s**"
 	echo
 	echo "| machine | instance id | machine-id | SSH host key | host name | renewed in |"
 	echo "| - | - | - | - | - | - |"
