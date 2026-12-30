@@ -38,42 +38,75 @@ def log(message):
         pass
 
 
-def fetch_identity(seconds):
-    """Ask vxmeta who this machine is, trying for up to this many seconds."""
-    deadline = time.monotonic() + seconds
-    while True:
+def fetch_identity(tries):
+    """Ask vxmeta who this machine is, up to this many times, a tenth of a second apart.
+
+    Tries are counted, not timed: a fork resumes with the origin's clocks, and its
+    monotonic clock can jump forward by the time the point waited, which would end any
+    deadline at once.
+    """
+    for attempt in range(tries):
         try:
             with urllib.request.urlopen(IDENTITY_URL, timeout=1) as response:
                 return json.load(response)
         except OSError as error:
-            if time.monotonic() >= deadline:
+            if attempt == tries - 1:
                 raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {error}") from error
             time.sleep(0.1)
+    raise AssertionError("unreachable")
+
+
+def has_ipv4(ifname, tries=1):
+    """Whether the interface holds an IPv4 address, checked up to tries times, a tenth of a
+    second apart."""
+    for attempt in range(tries):
+        shown = subprocess.run(
+            ["ip", "-4", "-o", "address", "show", "dev", ifname],
+            capture_output=True, text=True, check=False,
+        )
+        if shown.stdout.strip():
+            return True
+        if attempt < tries - 1:
+            time.sleep(0.1)
+    return False
 
 
 def interfaces_without_ipv4():
-    """The network interfaces, loopback aside, that hold no IPv4 address."""
-    found = []
-    for name in sorted(os.listdir("/sys/class/net")):
-        if name == "lo" or not os.path.exists(f"/sys/class/net/{name}/device"):
-            continue
-        shown = subprocess.run(
-            ["ip", "-4", "-o", "address", "show", "dev", name],
-            capture_output=True, text=True, check=False,
-        )
-        if not shown.stdout.strip():
-            found.append(name)
-    return found
+    """The network cards, loopback and virtual interfaces aside, that hold no IPv4 address."""
+    return [
+        name
+        for name in sorted(os.listdir("/sys/class/net"))
+        if os.path.exists(f"/sys/class/net/{name}/device") and not has_ipv4(name)
+    ]
 
 
-# One command per DHCP client an image may have, first match wins. Each asks once, for
-# the one interface, and leaves the lease to the client to renew.
-DHCP_CLIENTS = [
-    ("nmcli", ["nmcli", "device", "connect", "{ifname}"]),
-    ("networkctl", ["networkctl", "reconfigure", "{ifname}"]),
-    ("dhclient", ["dhclient", "-1", "{ifname}"]),
-    ("dhcpcd", ["dhcpcd", "-1", "{ifname}"]),
+def networkd_dhcp(ifname):
+    """Have systemd-networkd run DHCP on the interface. Debian's and Ubuntu's cloud images
+    use networkd (Ubuntu through netplan), and the configuration cloud-init writes matches
+    the card by its MAC address, which a fork's card does not have, so networkd leaves the
+    card alone. A .network file under /run matches it by name and lasts until the next boot,
+    when cloud-init writes a configuration for the new card."""
+    os.makedirs("/run/systemd/network", exist_ok=True)
+    with open(f"/run/systemd/network/10-vxmeta-{ifname}.network", "w") as f:
+        f.write(f"[Match]\nName={ifname}\n\n[Network]\nDHCP=ipv4\n")
+    run("networkctl", "reload")
+    run("networkctl", "reconfigure", ifname)
+
+
+# The ways to start DHCP on one interface, tried in turn until the interface holds an
+# address: the daemon an image runs first, then the standalone clients. Success is judged
+# by the address, not the exit status. Each entry: name, the service that must be running
+# (or None), the command that has to exist, and what to run.
+DHCP_WAYS = [
+    ("NetworkManager", "NetworkManager", "nmcli", lambda ifname: run("nmcli", "device", "connect", ifname)),
+    ("systemd-networkd", "systemd-networkd", "networkctl", networkd_dhcp),
+    ("dhclient", None, "dhclient", lambda ifname: run("dhclient", "-1", ifname)),
+    ("dhcpcd", None, "dhcpcd", lambda ifname: run("dhcpcd", "-1", ifname)),
 ]
+
+
+def running(service):
+    return subprocess.run(["systemctl", "is-active", "--quiet", service], check=False).returncode == 0
 
 
 def bring_up(ifname):
@@ -84,35 +117,33 @@ def bring_up(ifname):
     names the old one. cloud-init writes a new configuration at the next boot, since the
     instance is new; until then the card needs DHCP started by hand.
     """
-    for tool, command in DHCP_CLIENTS:
-        if shutil.which(tool) is None:
+    for name, service, command, start in DHCP_WAYS:
+        if shutil.which(command) is None or (service and not running(service)):
             continue
-        command = [part.format(ifname=ifname) for part in command]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=20)
-        except subprocess.TimeoutExpired:
-            log(f"{tool} did not bring up {ifname} in 20 s")
+            start(ifname)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            log(f"{name} did not bring up {ifname}: {error}")
             continue
-        if result.returncode == 0:
-            log(f"brought up {ifname} with {tool}")
-            return
-        # An installed client whose daemon is not running, such as nmcli without
-        # NetworkManager, fails at once; the next one may be the image's own.
-        log(f"{tool} could not bring up {ifname}: {result.stderr.strip() or result.returncode}")
-    log(f"no DHCP client brought up {ifname}")
+        if has_ipv4(ifname, tries=50):
+            log(f"brought up {ifname} with {name}")
+            return True
+        log(f"{name} did not bring up {ifname}: no address")
+    log(f"nothing brought up {ifname}")
+    return False
 
 
 def identity_with_network():
     """vxmeta's answer, bringing up interfaces that have no address when it is not reached."""
     try:
-        return fetch_identity(seconds=3)
+        return fetch_identity(tries=30)
     except RuntimeError:
         down = interfaces_without_ipv4()
         if not down:
             raise
         for ifname in down:
             bring_up(ifname)
-        return fetch_identity(seconds=15)
+        return fetch_identity(tries=50)
 
 
 def recorded_identity():
@@ -134,13 +165,17 @@ def record(identity):
 
 
 def run(*command):
-    subprocess.run(command, check=True)
+    # A DHCP client that gets no answer can wait for minutes; 30 s is more than a lease takes.
+    subprocess.run(command, check=True, timeout=30, stdout=subprocess.DEVNULL)
 
 
 def try_run(*command):
-    """Run a command that only applies to some images, such as a service that may not
-    be installed."""
-    subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Run a command that only applies to some images, such as chronyc or a service that
+    may not be installed. A command the image does not have is skipped."""
+    if shutil.which(command[0]) is None:
+        return
+    subprocess.run(command, check=False, timeout=30,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def renew_machine_id():
@@ -160,6 +195,9 @@ def renew_machine_id():
 
 
 def renew_ssh_host_keys():
+    if not os.path.isdir(SSH_DIR) or shutil.which("ssh-keygen") is None:
+        log("no OpenSSH in this image, no host keys to renew")
+        return
     for name in os.listdir(SSH_DIR):
         if name.startswith("ssh_host_") and ("_key" in name):
             os.remove(os.path.join(SSH_DIR, name))
@@ -169,7 +207,12 @@ def renew_ssh_host_keys():
 
 
 def set_hostname(hostname):
-    run("hostnamectl", "set-hostname", hostname)
+    if shutil.which("hostnamectl"):
+        run("hostnamectl", "set-hostname", hostname)
+    else:
+        with open("/etc/hostname", "w") as f:
+            f.write(hostname + "\n")
+        socket.sethostname(hostname)
     with open("/etc/hosts") as f:
         lines = f.read().splitlines()
     lines = [line for line in lines if not line.startswith("127.0.1.1")]

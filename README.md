@@ -47,6 +47,10 @@ image = "ghcr.io/pradumnasaraf/vxmeta:latest"
 config = { profiles = { default = { ssh_authorized_keys = ["ssh-ed25519 AAAA… you@laptop"] } } }
 ```
 
+The image is published for x86-64 and arm64 by `.github/workflows/release.yml` at every
+version tag. To build it yourself instead, `docker build -t REGISTRY/vxmeta .` and name that
+image. The worker fetches it for the operator, so a registry at a private address works.
+
 A profile has `ssh_authorized_keys` and `user_data` (a `#cloud-config` document or a `#!`
 script). A machine gets the profile its `vxmeta.profile` label names, or `default`.
 
@@ -94,6 +98,12 @@ Unit tests cover the HTTP answers, profile choice and the user-data document:
   when the VM generation id changes, and the new network card an `efi` fork is given. The
   agent asks vxmeta before it changes anything, so either event alone is enough, and both
   at once renew the identity once.
+- **A fork's new network card can come up under a new name** (`ens2` in the origin, `ens6`
+  in the fork), which the network configuration cloud-init wrote at first boot does not
+  name. When vxmeta is out of reach, the agent asks for an address on every card that has
+  none, with the first DHCP client the image has: NetworkManager, systemd-networkd,
+  `dhclient` or `dhcpcd`. The lease lasts until the next boot, when cloud-init writes a
+  configuration for the new card itself.
 - **cloud-init sees a new instance at a fork's next boot**, since the instance id is the
   machine id, and runs its per-instance modules once more there. That renews the SSH host
   keys a second time, which is harmless, and runs a profile's `runcmd` again, which may not
