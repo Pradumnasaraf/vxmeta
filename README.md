@@ -4,7 +4,7 @@ A metadata service for [virtax](https://github.com/boxd-sh/virtax). Stock cloud 
 themselves up from it at first boot, as on a public cloud, and every fork of a machine gets
 an identity of its own.
 
-[![vxmeta demo: a fork renews its identity on a real virtax cluster (2:30)](docs/demo.jpg)](https://youtu.be/jPIppYmdANY)
+[![vxmeta demo: a fork renews its identity on a real virtax cluster (2:21)](docs/demo.jpg)](https://youtu.be/piS6nki-KaU)
 
 ## The problem
 
