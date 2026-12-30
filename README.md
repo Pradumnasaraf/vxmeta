@@ -94,6 +94,12 @@ Unit tests cover the HTTP answers, profile choice and the user-data document:
   when the VM generation id changes, and the new network card an `efi` fork is given. The
   agent asks vxmeta before it changes anything, so either event alone is enough, and both
   at once renew the identity once.
+- **A fork's new network card can come up under a new name** (`ens2` in the origin, `ens6`
+  in the fork), which the network configuration cloud-init wrote at first boot does not
+  name. When vxmeta is out of reach, the agent asks for an address on every card that has
+  none, with the first DHCP client the image has: NetworkManager, systemd-networkd,
+  `dhclient` or `dhcpcd`. The lease lasts until the next boot, when cloud-init writes a
+  configuration for the new card itself.
 - **cloud-init sees a new instance at a fork's next boot**, since the instance id is the
   machine id, and runs its per-instance modules once more there. That renews the SSH host
   keys a second time, which is harmless, and runs a profile's `runcmd` again, which may not
