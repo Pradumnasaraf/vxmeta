@@ -23,8 +23,8 @@ func CloudConfig() string {
 		{Path: "/etc/systemd/system/vxmeta-reidentify.service", Permissions: "0644", Content: service},
 		{Path: "/etc/udev/rules.d/90-vxmeta.rules", Permissions: "0644", Content: rules},
 	}
-	// runcmd runs inside cloud-final, and the unit is ordered after cloud-init.target, so a
-	// start that waited for the unit would wait for itself: queue it and return.
+	// runcmd runs inside cloud-final; queue the start and return, so cloud-init finishes
+	// without waiting on the agent, which retries for as long as vxmeta is out of reach.
 	enable := []string{
 		"systemctl daemon-reload",
 		"udevadm control --reload",

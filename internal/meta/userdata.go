@@ -63,10 +63,14 @@ func identityCloudConfig(hostname string, keys []string) (string, error) {
 	return fmt.Sprintf("#cloud-config\nhostname: %s\npreserve_hostname: false\nssh_authorized_keys: %s\n", name, list), nil
 }
 
-// mergeAfter is the Merge-Type of vxmeta's own parts: their lists are appended to the
-// operator's, so an operator's write_files, runcmd and keys keep every entry, and a key the
-// operator set, such as hostname, stays the operator's.
-const mergeAfter = "list(append)+dict(no_replace,recurse_list)+str()"
+// The Merge-Types of vxmeta's own parts. Both append their lists to the operator's, so an
+// operator's write_files, runcmd and keys keep every entry. The identity replaces what the
+// operator set for the same key: the host name is the machine's name, as the agent keeps it
+// after every fork, and a profile's hostname would only hold until the first one.
+const (
+	mergeIdentity = "list(append)+dict(replace,recurse_list)+str()"
+	mergeAgent    = "list(append)+dict(no_replace,recurse_list)+str()"
+)
 
 // composeUserData joins the operator's user-data, the machine's identity and the agent's
 // cloud-config into one MIME multipart document, the form cloud-init reads several parts
@@ -86,10 +90,11 @@ func composeUserData(userData, identity, agent string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	for _, part := range []string{identity, agent} {
-		if err := writePart(w, "text/cloud-config", mergeAfter, part); err != nil {
-			return nil, err
-		}
+	if err := writePart(w, "text/cloud-config", mergeIdentity, identity); err != nil {
+		return nil, err
+	}
+	if err := writePart(w, "text/cloud-config", mergeAgent, agent); err != nil {
+		return nil, err
 	}
 	if err := w.Close(); err != nil {
 		return nil, err

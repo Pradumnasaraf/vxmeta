@@ -1,12 +1,21 @@
 [Unit]
 Description=Give this virtax machine its own identity after a fork
 Documentation=https://github.com/Pradumnasaraf/vxmeta
-After=network-online.target cloud-init.target
+# After cloud-init's config stage, which sets the host name, so a stale name it writes is
+# set back. Never after cloud-init.target or cloud-final.service: they come after
+# multi-user.target, which starts this unit, and systemd breaks that ordering cycle at boot
+# by dropping this unit's start. At first boot cloud-final starts it, once cloud-init has
+# made the machine's keys.
+After=network-online.target cloud-config.service
 Wants=network-online.target
+# Retried for as long as vxmeta is out of reach, such as while its worker restarts.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/vxmeta-reidentify
+Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=multi-user.target

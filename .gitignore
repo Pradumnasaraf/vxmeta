@@ -1,3 +1,5 @@
 /target
 /.virtax-state
 /work
+/console-*.log
+__pycache__/

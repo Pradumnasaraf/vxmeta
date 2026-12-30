@@ -44,8 +44,9 @@ func NewServer(config Config, resolver Resolver, agent string, log *slog.Logger)
 	return &Server{config: config, resolver: resolver, agent: agent, log: log}
 }
 
-// Handler routes the paths vxmeta serves. cloud-init reads the three NoCloud files under
-// the seedfrom address, /nocloud/; the agent reads /vxmeta/v1/identity.
+// Handler routes the paths vxmeta serves: the NoCloud files under /nocloud/, which the
+// seed's #include or a seedfrom address on the kernel command line names, and the agent's
+// /vxmeta/v1/identity.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /nocloud/meta-data", s.withMachine(s.metaData))

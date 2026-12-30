@@ -152,6 +152,9 @@ func TestUserDataJoinsTheProfileAndTheAgent(t *testing.T) {
 					t.Fatalf("vxmeta's part does not append: %+v", p)
 				}
 			}
+			if !strings.Contains(parts[1].Header.Get("Merge-Type"), "dict(replace") {
+				t.Fatalf("the identity does not win over the profile's host name: %+v", parts[1])
+			}
 		})
 	}
 }

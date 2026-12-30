@@ -24,7 +24,7 @@ import (
 	"github.com/Pradumnasaraf/vxmeta/internal/meta"
 )
 
-// port is cloud-init's: a NoCloud seedfrom address names no port.
+// port is HTTP's: the seed's #include URL names no port.
 const port = 80
 
 func main() {
