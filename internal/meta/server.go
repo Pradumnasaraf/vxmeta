@@ -2,6 +2,8 @@ package meta
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -138,10 +140,26 @@ type Identity struct {
 	InstanceID string `json:"instance_id"`
 	Hostname   string `json:"hostname"`
 	From       string `json:"from,omitempty"`
+	// Entropy is 32 bytes from the host's random source, hex, new on every request. A fork
+	// resumes with its origin's kernel random state, and a guest kernel without the vmgenid
+	// driver never reseeds it, so two forks can draw the same "random" SSH host keys. The
+	// agent mixes these bytes into the kernel's pool and reseeds it before renewing anything.
+	Entropy string `json:"entropy"`
 }
 
 func (s *Server) identity(w http.ResponseWriter, _ *http.Request, m Machine) int {
-	return writeJSON(w, Identity{InstanceID: instanceID(m), Hostname: Hostname(m), From: m.From})
+	var entropy [32]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		s.log.Error("read host entropy", "error", err)
+		http.Error(w, "no host entropy", http.StatusInternalServerError)
+		return http.StatusInternalServerError
+	}
+	return writeJSON(w, Identity{
+		InstanceID: instanceID(m),
+		Hostname:   Hostname(m),
+		From:       m.From,
+		Entropy:    hex.EncodeToString(entropy[:]),
+	})
 }
 
 // instanceID is the machine's virtax id. A fork is a new machine with a new id, so

@@ -11,11 +11,13 @@ It runs at boot, and whenever udev sees a new VM generation id or a new network 
 uses only the Python standard library, since every image that runs cloud-init has python3.
 """
 
+import fcntl
 import json
 import os
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -178,6 +180,39 @@ def try_run(*command):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# ioctls of the kernel's random device, from <linux/random.h>.
+RNDADDENTROPY = 0x40085203  # _IOW('R', 0x03, int[2]): mix in bytes and credit their entropy
+RNDRESEEDCRNG = 0x5207  # _IO('R', 0x07): reseed the CRNG from the pool now
+
+
+def reseed_random(identity):
+    """Give the kernel's random generator a state of this fork's own.
+
+    A fork resumes with its origin's kernel random state. A kernel with the vmgenid driver
+    reseeds itself when the generation id changes, but without it two forks of one point
+    go on drawing the same numbers, and in CI two forks made the same SSH host key. Before
+    anything is renewed, mix in the 32 bytes vxmeta drew from the host's random source for
+    this request, with what is this machine's alone, credit the host's bytes and reseed.
+    """
+    material = bytes.fromhex(identity["entropy"]) + identity["instance_id"].encode()
+    for name in sorted(os.listdir("/sys/class/net")):
+        try:
+            with open(f"/sys/class/net/{name}/address", "rb") as f:
+                material += f.read()
+        except OSError:
+            pass
+    material += struct.pack("<q", time.time_ns())
+    with open("/dev/urandom", "wb") as random:
+        try:
+            # Only the host's 32 bytes are credited: 256 bits.
+            fcntl.ioctl(random, RNDADDENTROPY, struct.pack("ii", 256, len(material)) + material)
+            fcntl.ioctl(random, RNDRESEEDCRNG)
+        except OSError as error:
+            # Writing mixes the bytes in without reseeding at once; it is the best left.
+            random.write(material)
+            log(f"could not reseed the kernel's random generator, mixed in only: {error}")
+
+
 def renew_machine_id():
     # systemd-machine-id-setup would derive the id from the SMBIOS product UUID, which a
     # fork shares with its origin, so write a random one instead.
@@ -263,6 +298,7 @@ def main():
             log(f"still {identity['instance_id']}, nothing to renew")
         return 0
 
+    reseed_random(identity)
     renew_machine_id()
     renew_ssh_host_keys()
     set_hostname(identity["hostname"])
