@@ -134,16 +134,16 @@ def bring_up(ifname):
 
 
 def identity_with_network():
-    """vxmeta's answer, bringing up interfaces that have no address when it is not reached."""
-    try:
-        return fetch_identity(tries=30)
-    except RuntimeError:
-        down = interfaces_without_ipv4()
-        if not down:
-            raise
-        for ifname in down:
-            bring_up(ifname)
-        return fetch_identity(tries=50)
+    """vxmeta's answer, once every network card holds an address.
+
+    A card with no address is brought up first, without trying vxmeta through it: in a fork
+    nothing else will configure it, and waiting for an answer that cannot come only adds to
+    the time the fork runs with its origin's identity. The agent runs after
+    network-online.target, so at boot every card the image configures already has one.
+    """
+    for ifname in interfaces_without_ipv4():
+        bring_up(ifname)
+    return fetch_identity(tries=50)
 
 
 def recorded_identity():
