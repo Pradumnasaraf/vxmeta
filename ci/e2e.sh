@@ -107,6 +107,8 @@ read -r o_instance o_machine_id o_key o_host < <(facts "$at")
 [[ $o_instance == "$origin" ]] || fail "web-1: instance id $o_instance, want $origin"
 [[ $o_host == web-1 ]] || fail "web-1: host name $o_host"
 on "$at" 'ls /sys/bus/acpi/drivers/vmgenid/ 2>/dev/null | grep : || echo "no vmgenid device bound"'
+# What the image runs its network with, for reading a fork's failure against.
+on "$at" 'networkctl list --no-pager 2>/dev/null; ls /etc/netplan /etc/systemd/network /etc/network/interfaces.d 2>/dev/null; sudo cat /etc/netplan/*.yaml 2>/dev/null' || true
 endgroup
 
 group "capture"

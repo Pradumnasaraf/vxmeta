@@ -80,17 +80,28 @@ def interfaces_without_ipv4():
     ]
 
 
-# One command per DHCP client an image may have, tried in turn until the interface holds an
-# address. Each asks for the one interface and leaves the lease to the client to renew. A
-# client can succeed without doing anything, as networkctl does for an interface networkd
-# does not manage, so success is judged by the address, not the exit status.
-# The service names the daemon a client needs running; a client whose daemon is not running
-# is skipped without a try.
-DHCP_CLIENTS = [
-    ("nmcli", "NetworkManager", ["nmcli", "device", "connect", "{ifname}"]),
-    ("networkctl", "systemd-networkd", ["networkctl", "reconfigure", "{ifname}"]),
-    ("dhclient", None, ["dhclient", "-1", "{ifname}"]),
-    ("dhcpcd", None, ["dhcpcd", "-1", "{ifname}"]),
+def networkd_dhcp(ifname):
+    """Have systemd-networkd run DHCP on the interface. Debian's and Ubuntu's cloud images
+    use networkd (Ubuntu through netplan), and the configuration cloud-init writes matches
+    the card by its MAC address, which a fork's card does not have, so networkd leaves the
+    card alone. A .network file under /run matches it by name and lasts until the next boot,
+    when cloud-init writes a configuration for the new card."""
+    os.makedirs("/run/systemd/network", exist_ok=True)
+    with open(f"/run/systemd/network/10-vxmeta-{ifname}.network", "w") as f:
+        f.write(f"[Match]\nName={ifname}\n\n[Network]\nDHCP=ipv4\n")
+    run("networkctl", "reload")
+    run("networkctl", "reconfigure", ifname)
+
+
+# The ways to start DHCP on one interface, tried in turn until the interface holds an
+# address: the daemon an image runs first, then the standalone clients. Success is judged
+# by the address, not the exit status. Each entry: name, the service that must be running
+# (or None), the command that has to exist, and what to run.
+DHCP_WAYS = [
+    ("NetworkManager", "NetworkManager", "nmcli", lambda ifname: run("nmcli", "device", "connect", ifname)),
+    ("systemd-networkd", "systemd-networkd", "networkctl", networkd_dhcp),
+    ("dhclient", None, "dhclient", lambda ifname: run("dhclient", "-1", ifname)),
+    ("dhcpcd", None, "dhcpcd", lambda ifname: run("dhcpcd", "-1", ifname)),
 ]
 
 
@@ -106,20 +117,19 @@ def bring_up(ifname):
     names the old one. cloud-init writes a new configuration at the next boot, since the
     instance is new; until then the card needs DHCP started by hand.
     """
-    for tool, service, command in DHCP_CLIENTS:
-        if shutil.which(tool) is None or (service and not running(service)):
+    for name, service, command, start in DHCP_WAYS:
+        if shutil.which(command) is None or (service and not running(service)):
             continue
-        command = [part.format(ifname=ifname) for part in command]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=20)
-        except subprocess.TimeoutExpired:
-            log(f"{tool} did not bring up {ifname} in 20 s")
+            start(ifname)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            log(f"{name} did not bring up {ifname}: {error}")
             continue
-        if result.returncode == 0 and has_ipv4(ifname, tries=30):
-            log(f"brought up {ifname} with {tool}")
+        if has_ipv4(ifname, tries=50):
+            log(f"brought up {ifname} with {name}")
             return True
-        log(f"{tool} did not bring up {ifname}: {result.stderr.strip() or 'no address'}")
-    log(f"no DHCP client brought up {ifname}")
+        log(f"{name} did not bring up {ifname}: no address")
+    log(f"nothing brought up {ifname}")
     return False
 
 
@@ -155,7 +165,8 @@ def record(identity):
 
 
 def run(*command):
-    subprocess.run(command, check=True)
+    # A DHCP client that gets no answer can wait for minutes; 30 s is more than a lease takes.
+    subprocess.run(command, check=True, timeout=30, stdout=subprocess.DEVNULL)
 
 
 def try_run(*command):
