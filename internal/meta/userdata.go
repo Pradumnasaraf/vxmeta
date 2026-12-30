@@ -3,6 +3,7 @@ package meta
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime/multipart"
@@ -33,8 +34,7 @@ func userDataType(userData string) (string, error) {
 }
 
 // AgentCloudConfig installs the guest agent: it writes the files and runs the commands
-// that enable it. Its Merge-Type appends its lists to the operator's, so an operator's
-// own write_files and runcmd keep every entry.
+// that enable it.
 func AgentCloudConfig(files []GuestFile, enable []string) string {
 	var b strings.Builder
 	b.WriteString("#cloud-config\nwrite_files:\n")
@@ -49,10 +49,29 @@ func AgentCloudConfig(files []GuestFile, enable []string) string {
 	return b.String()
 }
 
-// composeUserData joins the operator's user-data and the agent's cloud-config into one
-// MIME multipart document, the form cloud-init reads several parts from. The boundary
-// is fixed so the same machine is always answered the same bytes.
-func composeUserData(userData string, agent string) ([]byte, error) {
+// identityCloudConfig gives a machine its host name and the SSH keys of its profile. The
+// values are written as JSON, which YAML reads, so encoding/json does the quoting.
+func identityCloudConfig(hostname string, keys []string) (string, error) {
+	name, err := json.Marshal(hostname)
+	if err != nil {
+		return "", err
+	}
+	list, err := json.Marshal(nonNil(keys))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("#cloud-config\nhostname: %s\npreserve_hostname: false\nssh_authorized_keys: %s\n", name, list), nil
+}
+
+// mergeAfter is the Merge-Type of vxmeta's own parts: their lists are appended to the
+// operator's, so an operator's write_files, runcmd and keys keep every entry, and a key the
+// operator set, such as hostname, stays the operator's.
+const mergeAfter = "list(append)+dict(no_replace,recurse_list)+str()"
+
+// composeUserData joins the operator's user-data, the machine's identity and the agent's
+// cloud-config into one MIME multipart document, the form cloud-init reads several parts
+// from. The boundary is fixed so the same machine is always answered the same bytes.
+func composeUserData(userData, identity, agent string) ([]byte, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	if err := w.SetBoundary("vxmeta-part"); err != nil {
@@ -67,8 +86,10 @@ func composeUserData(userData string, agent string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if err := writePart(w, "text/cloud-config", "list(append)+dict(no_replace,recurse_list)+str()", agent); err != nil {
-		return nil, err
+	for _, part := range []string{identity, agent} {
+		if err := writePart(w, "text/cloud-config", mergeAfter, part); err != nil {
+			return nil, err
+		}
 	}
 	if err := w.Close(); err != nil {
 		return nil, err

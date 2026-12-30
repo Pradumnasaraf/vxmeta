@@ -17,14 +17,21 @@ public address, since virtax fetches disks only from public addresses
 `localhost login:` and asks nothing of anyone.
 
 **With vxmeta**, every machine boots with a copy of one seed disk that holds no settings at
-all. It points cloud-init at vxmeta, which answers each machine with its own:
+all. Its user-data is a single `#include` of vxmeta's address, which cloud-init fetches once
+the network is up, and vxmeta answers each machine with its own:
 
-| cloud-init reads | vxmeta answers |
+| Part of the user-data | What it holds |
 | - | - |
-| `instance-id` | the machine's id, `mch_…` |
-| `local-hostname` | the machine's name, as a DNS label |
-| `public-keys` | the SSH keys of the machine's profile |
-| `user-data` | the profile's user-data, plus the cloud-config that installs the agent below |
+| the machine's profile | the operator's own `#cloud-config` or `#!` script, as written |
+| its identity | `hostname`, the machine's name as a DNS label, and the profile's SSH keys |
+| the agent | the files and commands that install the agent below |
+
+The seed uses `#include` rather than a `seedfrom` address. Debian 12's cloud-init (22.4)
+follows a network `seedfrom` found on a seed disk, but Ubuntu 24.04's (26.2) takes one only
+from the kernel command line or SMBIOS, and given one on a seed disk boots with no data at
+all; both follow `#include`. vxmeta also serves
+`/nocloud/meta-data`, with the machine's id as `instance-id`, for setups that can pass
+`ds=nocloud;s=http://169.254.169.254/nocloud/` that way.
 
 **On a fork**, virtax gives the new machine new addresses, new hardware addresses and a new
 VM generation id, and the guest kernel reseeds its random pool. It does not touch
@@ -60,9 +67,10 @@ script). A machine gets the profile its `vxmeta.profile` label names, or `defaul
 SEED=$(./scripts/make-seed.sh)
 ```
 
-It formats a 64 MiB disk as FAT with the label `CIDATA` and writes one `meta-data` file,
-`seedfrom: http://169.254.169.254/nocloud/`. The disk is written inside the cluster by a
-short-lived busybox machine, so nothing has to be put at a public address.
+It formats a 64 MiB disk as FAT with the label `CIDATA` and writes a `meta-data` with a
+fixed `instance-id` and a `user-data` that is `#include http://169.254.169.254/nocloud/user-data`.
+The disk is written inside the cluster by a short-lived busybox machine, so nothing has to
+be put at a public address.
 
 **3. Boot any cloud image** with a copy of it. A raw image comes straight from its URL. A
 qcow2 image, as Ubuntu publishes, goes through `scripts/import-image.sh URL NAME [GIB]`,
@@ -108,10 +116,12 @@ Unit tests cover the HTTP answers, profile choice and the user-data document:
   none, with the first DHCP client the image has: NetworkManager, systemd-networkd,
   `dhclient` or `dhcpcd`. The lease lasts until the next boot, when cloud-init writes a
   configuration for the new card itself.
-- **cloud-init sees a new instance at a fork's next boot**, since the instance id is the
-  machine id, and runs its per-instance modules once more there. That renews the SSH host
-  keys a second time, which is harmless, and runs a profile's `runcmd` again, which may not
-  be.
+- **Every machine has the seed's instance id as far as cloud-init knows**, so cloud-init
+  runs its per-instance modules once, at a machine's first boot, and never again in a fork,
+  even after a reboot. The agent keeps the identity from there: it renews what a fork must
+  not share, and from the first boot it tells cloud-init to leave the host name alone
+  (`preserve_hostname: true`), since cloud-init would otherwise set the origin's cached name
+  again at a fork's next boot.
 - **Only `oci` machines get virtax's own guest services**, so vxmeta reaches `efi` machines
   through the network address alone. A request from an address no machine on the worker
   has is refused.

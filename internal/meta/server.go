@@ -104,7 +104,7 @@ func (s *Server) userData(w http.ResponseWriter, _ *http.Request, m Machine) int
 	if !found {
 		return unknownProfile(w, name)
 	}
-	body, err := composeUserData(profile.UserData, s.agent)
+	body, err := s.composeFor(m, profile)
 	if err != nil {
 		// LoadConfig checked every profile, so this is a bug, not bad input.
 		s.log.Error("compose user-data", "machine", m.ID, "error", err)
@@ -114,6 +114,16 @@ func (s *Server) userData(w http.ResponseWriter, _ *http.Request, m Machine) int
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(body)
 	return http.StatusOK
+}
+
+// composeFor is the user-data of a machine: its profile's, then its identity, then the
+// agent.
+func (s *Server) composeFor(m Machine, profile Profile) ([]byte, error) {
+	identity, err := identityCloudConfig(Hostname(m), profile.SSHAuthorizedKeys)
+	if err != nil {
+		return nil, err
+	}
+	return composeUserData(profile.UserData, identity, s.agent)
 }
 
 // vendorData is empty: NoCloud asks for it, and an absent file would be logged as a
