@@ -34,11 +34,14 @@ all; both follow `#include`. vxmeta also serves
 `ds=nocloud;s=http://169.254.169.254/nocloud/` that way.
 
 **On a fork**, virtax gives the new machine new addresses, new hardware addresses and a new
-VM generation id, and the guest kernel reseeds its random pool. It does not touch
-`/etc/machine-id`, and the SSH host keys are the origin's
-([docs: build/fork](https://docs.virtax.dev/build/fork.md)). vxmeta's agent renews them: when
-udev sees the new generation id, it asks vxmeta who the machine is now, and when that is a
-new instance it writes a new machine id, makes new SSH host keys, sets the host name to the
+VM generation id. It does not touch `/etc/machine-id`, and the SSH host keys are the
+origin's ([docs: build/fork](https://docs.virtax.dev/build/fork.md)). The guest kernel
+reseeds its random generator only if it has the `vmgenid` driver; Debian 12's cloud kernel
+on virtax does not, so its forks resume drawing the same random numbers, and in one CI run
+two forks made the very same SSH host key. vxmeta's agent renews all of it: when udev sees
+the fork, it asks vxmeta who the machine is now, and when that is a new instance it first
+reseeds the kernel's random generator with 32 bytes vxmeta drew from the host's own random
+source, then writes a new machine id, makes new SSH host keys, sets the host name to the
 fork's name and steps the clock. udev also starts it when the fork's new network card
 appears, for guest kernels without the `vmgenid` driver.
 

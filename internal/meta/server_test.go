@@ -101,6 +101,20 @@ func TestAForkIsANewInstanceWithTheSameName(t *testing.T) {
 	}
 }
 
+func TestEveryIdentityCarriesNewEntropy(t *testing.T) {
+	seen := map[string]bool{}
+	for range 3 {
+		var id Identity
+		if err := json.Unmarshal(get(t, machines, web, "/vxmeta/v1/identity").Body.Bytes(), &id); err != nil {
+			t.Fatal(err)
+		}
+		if len(id.Entropy) != 64 || seen[id.Entropy] {
+			t.Fatalf("entropy %q: want 64 hex digits, new each time", id.Entropy)
+		}
+		seen[id.Entropy] = true
+	}
+}
+
 func TestUserDataJoinsTheProfileAndTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
