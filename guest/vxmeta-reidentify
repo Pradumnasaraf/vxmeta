@@ -7,13 +7,14 @@ and host name. The kernel reseeds its random pool when the VM generation id chan
 but nothing else is renewed. This script asks vxmeta who the machine is now and, when
 the answer is a different instance than the one recorded, renews what has to be unique.
 
-It runs at boot and whenever udev sees a new VM generation id. It uses only the Python
-standard library, since every image that runs cloud-init has python3.
+It runs at boot, and whenever udev sees a new VM generation id or a new network card. It
+uses only the Python standard library, since every image that runs cloud-init has python3.
 """
 
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -37,18 +38,81 @@ def log(message):
         pass
 
 
-def fetch_identity(attempts=50, delay=0.1):
-    """Ask vxmeta who this machine is. A fork's network comes back over DHCP after it
-    resumes, so the first tries can fail; give it a few seconds."""
-    last_error = None
-    for _ in range(attempts):
+def fetch_identity(seconds):
+    """Ask vxmeta who this machine is, trying for up to this many seconds."""
+    deadline = time.monotonic() + seconds
+    while True:
         try:
             with urllib.request.urlopen(IDENTITY_URL, timeout=1) as response:
                 return json.load(response)
         except OSError as error:
-            last_error = error
-            time.sleep(delay)
-    raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {last_error}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {error}") from error
+            time.sleep(0.1)
+
+
+def interfaces_without_ipv4():
+    """The network interfaces, loopback aside, that hold no IPv4 address."""
+    found = []
+    for name in sorted(os.listdir("/sys/class/net")):
+        if name == "lo" or not os.path.exists(f"/sys/class/net/{name}/device"):
+            continue
+        shown = subprocess.run(
+            ["ip", "-4", "-o", "address", "show", "dev", name],
+            capture_output=True, text=True, check=False,
+        )
+        if not shown.stdout.strip():
+            found.append(name)
+    return found
+
+
+# One command per DHCP client an image may have, first match wins. Each asks once, for
+# the one interface, and leaves the lease to the client to renew.
+DHCP_CLIENTS = [
+    ("nmcli", ["nmcli", "device", "connect", "{ifname}"]),
+    ("networkctl", ["networkctl", "reconfigure", "{ifname}"]),
+    ("dhclient", ["dhclient", "-1", "{ifname}"]),
+    ("dhcpcd", ["dhcpcd", "-1", "{ifname}"]),
+]
+
+
+def bring_up(ifname):
+    """Ask for an address on an interface the image's network configuration does not name.
+
+    A fork of an efi machine gets a new network card, often in another PCI slot and so under
+    another name (ens2 becomes ens6), and the configuration cloud-init wrote at first boot
+    names the old one. cloud-init writes a new configuration at the next boot, since the
+    instance is new; until then the card needs DHCP started by hand.
+    """
+    for tool, command in DHCP_CLIENTS:
+        if shutil.which(tool) is None:
+            continue
+        command = [part.format(ifname=ifname) for part in command]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=20)
+        except subprocess.TimeoutExpired:
+            log(f"{tool} did not bring up {ifname} in 20 s")
+            continue
+        if result.returncode == 0:
+            log(f"brought up {ifname} with {tool}")
+            return
+        # An installed client whose daemon is not running, such as nmcli without
+        # NetworkManager, fails at once; the next one may be the image's own.
+        log(f"{tool} could not bring up {ifname}: {result.stderr.strip() or result.returncode}")
+    log(f"no DHCP client brought up {ifname}")
+
+
+def identity_with_network():
+    """vxmeta's answer, bringing up interfaces that have no address when it is not reached."""
+    try:
+        return fetch_identity(seconds=3)
+    except RuntimeError:
+        down = interfaces_without_ipv4()
+        if not down:
+            raise
+        for ifname in down:
+            bring_up(ifname)
+        return fetch_identity(seconds=15)
 
 
 def recorded_identity():
@@ -127,7 +191,7 @@ def step_clock():
 def main():
     start = time.monotonic()
     log("asking vxmeta who this machine is")
-    identity = fetch_identity()
+    identity = identity_with_network()
     known = recorded_identity()
     if known is None:
         # First boot: cloud-init has just made this machine's keys and ids itself.
@@ -154,4 +218,8 @@ def main():
 if __name__ == "__main__":
     if os.geteuid() != 0:
         sys.exit("vxmeta-reidentify must run as root")
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        log(f"failed: {error}")
+        sys.exit(1)
