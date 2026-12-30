@@ -47,6 +47,10 @@ image = "ghcr.io/pradumnasaraf/vxmeta:latest"
 config = { profiles = { default = { ssh_authorized_keys = ["ssh-ed25519 AAAA… you@laptop"] } } }
 ```
 
+The image is published for x86-64 and arm64 by `.github/workflows/release.yml` at every
+version tag. To build it yourself instead, `docker build -t REGISTRY/vxmeta .` and name that
+image. The worker fetches it for the operator, so a registry at a private address works.
+
 A profile has `ssh_authorized_keys` and `user_data` (a `#cloud-config` document or a `#!`
 script). A machine gets the profile its `vxmeta.profile` label names, or `default`.
 
