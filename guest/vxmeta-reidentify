@@ -27,6 +27,15 @@ IDENTITY_URL = "http://169.254.169.254/vxmeta/v1/identity"
 STATE_DIR = "/var/lib/vxmeta"
 STATE_FILE = os.path.join(STATE_DIR, "identity.json")
 SSH_DIR = "/etc/ssh"
+NETWORKD_DIR = "/etc/systemd/network"
+CLOUD_CFG = "/etc/cloud/cloud.cfg.d/99-vxmeta.cfg"
+
+# ioctls of the kernel's random device, from <linux/random.h>.
+RNDADDENTROPY = 0x40085203  # _IOW('R', 0x03, int[2]): mix in bytes and credit their entropy
+RNDRESEEDCRNG = 0x5207  # _IO('R', 0x07): reseed the CRNG from the pool now
+
+# What plan() decides.
+FIRST_BOOT, RENEW, NAME, NOTHING = "first boot", "renew", "name", "nothing"
 
 
 def log(message):
@@ -40,22 +49,22 @@ def log(message):
         pass
 
 
-def fetch_identity(tries):
-    """Ask vxmeta who this machine is, up to this many times, a tenth of a second apart.
+def run(*command):
+    # A DHCP client that gets no answer can wait for minutes; 30 s is more than a lease takes.
+    subprocess.run(command, check=True, timeout=30, stdout=subprocess.DEVNULL)
 
-    Tries are counted, not timed: a fork resumes with the origin's clocks, and its
-    monotonic clock can jump forward by the time the point waited, which would end any
-    deadline at once.
-    """
-    for attempt in range(tries):
-        try:
-            with urllib.request.urlopen(IDENTITY_URL, timeout=1) as response:
-                return json.load(response)
-        except OSError as error:
-            if attempt == tries - 1:
-                raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {error}") from error
-            time.sleep(0.1)
-    raise AssertionError("unreachable")
+
+def try_run(*command):
+    """Run a command that only applies to some images, such as chronyc or a service that
+    may not be installed. A command the image does not have is skipped."""
+    if shutil.which(command[0]) is None:
+        return
+    subprocess.run(command, check=False, timeout=30,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def running(service):
+    return subprocess.run(["systemctl", "is-active", "--quiet", service], check=False).returncode == 0
 
 
 def has_ipv4(ifname, tries=1):
@@ -82,15 +91,51 @@ def interfaces_without_ipv4():
     ]
 
 
+def mac_address(ifname):
+    with open(f"/sys/class/net/{ifname}/address") as f:
+        return f.read().strip()
+
+
+def network_file_name(mac):
+    return f"10-vxmeta-{mac.replace(':', '')}.network"
+
+
+def network_file(mac):
+    """A .network file that has networkd run DHCP on the card with this MAC address.
+
+    It matches the card's permanent address, as netplan does on these images, not its name:
+    a fork's card is added while the machine runs and named after its PCI slot (ens6), but
+    after a reboot it is found at boot and may be named otherwise (ens3). The permanent
+    address, not the current one, so that a bridge or VLAN that takes it on is not matched.
+    """
+    return (
+        "# Written by vxmeta-reidentify for a fork's network card.\n"
+        f"[Match]\nPermanentMACAddress={mac}\n\n[Network]\nDHCP=ipv4\n"
+    )
+
+
+def stale_network_files(names, macs):
+    """The agent's .network files, among these file names, for cards this machine no longer
+    has, as after a fork of a fork."""
+    keep = {network_file_name(mac) for mac in macs}
+    return sorted(
+        n for n in names
+        if n.startswith("10-vxmeta-") and n.endswith(".network") and n not in keep
+    )
+
+
 def networkd_dhcp(ifname):
-    """Have systemd-networkd run DHCP on the interface. Debian's and Ubuntu's cloud images
-    use networkd (Ubuntu through netplan), and the configuration cloud-init writes matches
-    the card by its MAC address, which a fork's card does not have, so networkd leaves the
-    card alone. A .network file under /run matches it by name and lasts until the next boot,
-    when cloud-init writes a configuration for the new card."""
-    os.makedirs("/run/systemd/network", exist_ok=True)
-    with open(f"/run/systemd/network/10-vxmeta-{ifname}.network", "w") as f:
-        f.write(f"[Match]\nName={ifname}\n\n[Network]\nDHCP=ipv4\n")
+    """Have systemd-networkd, which Debian's and Ubuntu's cloud images run, configure the
+    interface by DHCP, now and at every boot after. Files left for cards the machine no
+    longer has, as after a fork of a fork, are removed."""
+    os.makedirs(NETWORKD_DIR, exist_ok=True)
+    macs = [mac_address(name) for name in os.listdir("/sys/class/net")
+            if os.path.exists(f"/sys/class/net/{name}/device")]
+    for name in stale_network_files(os.listdir(NETWORKD_DIR), macs):
+        os.remove(os.path.join(NETWORKD_DIR, name))
+    mac = mac_address(ifname)
+    with open(os.path.join(NETWORKD_DIR, network_file_name(mac)), "w") as f:
+        f.write(network_file(mac))
     run("networkctl", "reload")
     run("networkctl", "reconfigure", ifname)
 
@@ -107,17 +152,14 @@ DHCP_WAYS = [
 ]
 
 
-def running(service):
-    return subprocess.run(["systemctl", "is-active", "--quiet", service], check=False).returncode == 0
-
-
 def bring_up(ifname):
-    """Ask for an address on an interface the image's network configuration does not name.
+    """Ask for an address on an interface the image's network configuration does not cover.
 
-    A fork of an efi machine gets a new network card, often in another PCI slot and so under
-    another name (ens2 becomes ens6), and the configuration cloud-init wrote at first boot
-    names the old one. cloud-init writes a new configuration at the next boot, since the
-    instance is new; until then the card needs DHCP started by hand.
+    A fork of an efi machine gets a new network card, with a new MAC address and often a new
+    name. The configuration cloud-init wrote at first boot matches the origin's card, and
+    cloud-init does not write it again in a fork, since the instance it knows is the same.
+    The agent runs at every boot, so a card brought up by a client that keeps nothing on
+    disk is brought up again after a reboot.
     """
     for name, service, command, start in DHCP_WAYS:
         if shutil.which(command) is None or (service and not running(service)):
@@ -133,6 +175,24 @@ def bring_up(ifname):
         log(f"{name} did not bring up {ifname}: no address")
     log(f"nothing brought up {ifname}")
     return False
+
+
+def fetch_identity(tries):
+    """Ask vxmeta who this machine is, up to this many times, a tenth of a second apart.
+
+    Tries are counted, not timed: a fork resumes with the origin's clocks, and its
+    monotonic clock can jump forward by the time the point waited, which would end any
+    deadline at once.
+    """
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(IDENTITY_URL, timeout=1) as response:
+                return json.load(response)
+        except OSError as error:
+            if attempt == tries - 1:
+                raise RuntimeError(f"vxmeta did not answer at {IDENTITY_URL}: {error}") from error
+            time.sleep(0.1)
+    raise AssertionError("unreachable")
 
 
 def identity_with_network():
@@ -164,25 +224,6 @@ def record(identity):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, STATE_FILE)
-
-
-def run(*command):
-    # A DHCP client that gets no answer can wait for minutes; 30 s is more than a lease takes.
-    subprocess.run(command, check=True, timeout=30, stdout=subprocess.DEVNULL)
-
-
-def try_run(*command):
-    """Run a command that only applies to some images, such as chronyc or a service that
-    may not be installed. A command the image does not have is skipped."""
-    if shutil.which(command[0]) is None:
-        return
-    subprocess.run(command, check=False, timeout=30,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-# ioctls of the kernel's random device, from <linux/random.h>.
-RNDADDENTROPY = 0x40085203  # _IOW('R', 0x03, int[2]): mix in bytes and credit their entropy
-RNDRESEEDCRNG = 0x5207  # _IO('R', 0x07): reseed the CRNG from the pool now
 
 
 def reseed_random(identity):
@@ -234,43 +275,54 @@ def renew_ssh_host_keys():
         log("no OpenSSH in this image, no host keys to renew")
         return
     for name in os.listdir(SSH_DIR):
-        if name.startswith("ssh_host_") and ("_key" in name):
+        if name.startswith("ssh_host_") and "_key" in name:
             os.remove(os.path.join(SSH_DIR, name))
     run("ssh-keygen", "-A")
     # Sessions already open keep their connection; new ones see the new keys.
     try_run("systemctl", "try-reload-or-restart", "ssh", "sshd")
 
 
-def set_hostname(hostname):
-    if shutil.which("hostnamectl"):
-        run("hostnamectl", "set-hostname", hostname)
-    else:
-        with open("/etc/hostname", "w") as f:
-            f.write(hostname + "\n")
-        socket.sethostname(hostname)
-    with open("/etc/hosts") as f:
-        lines = f.read().splitlines()
-    lines = [line for line in lines if not line.startswith("127.0.1.1")]
-    # Debian and Ubuntu name the host on a 127.0.1.1 line just after localhost's.
+def hosts_with(text, hostname):
+    """/etc/hosts with one 127.0.1.1 line naming the host, where Debian and Ubuntu put it:
+    just after localhost's line."""
+    lines = [line for line in text.splitlines() if not line.startswith("127.0.1.1")]
     after = next((i + 1 for i, line in enumerate(lines) if line.startswith("127.0.0.1")), 0)
     lines.insert(after, f"127.0.1.1 {hostname}")
-    tmp = "/etc/hosts.tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(lines) + "\n")
-    os.replace(tmp, "/etc/hosts")
+    return "\n".join(lines) + "\n"
 
 
-CLOUD_CFG = "/etc/cloud/cloud.cfg.d/99-vxmeta.cfg"
+def ensure_hostname(hostname):
+    """Set the host name and its /etc/hosts line, changing only what differs. Returns
+    whether anything changed."""
+    changed = False
+    if socket.gethostname() != hostname:
+        if shutil.which("hostnamectl"):
+            run("hostnamectl", "set-hostname", hostname)
+        else:
+            with open("/etc/hostname", "w") as f:
+                f.write(hostname + "\n")
+            socket.sethostname(hostname)
+        changed = True
+    with open("/etc/hosts") as f:
+        text = f.read()
+    wanted = hosts_with(text, hostname)
+    if wanted != text:
+        tmp = "/etc/hosts.tmp"
+        with open(tmp, "w") as f:
+            f.write(wanted)
+        os.replace(tmp, "/etc/hosts")
+        changed = True
+    return changed
 
 
 def own_hostname():
-    """Keep cloud-init from setting the host name again. Every machine booted from vxmeta's
-    seed has the seed's instance id, so at a fork's next boot cloud-init finds the instance
-    it knows and sets the host name it cached, the origin's. From the first boot on, the
-    host name is this agent's to keep."""
+    """Keep cloud-init from setting the host name or writing /etc/hosts again. Every machine
+    booted from vxmeta's seed has the seed's instance id, so at a fork's next boot cloud-init
+    finds the instance it knows and writes the host name it cached, the origin's. From the
+    first boot on, both are this agent's to keep."""
     with open(CLOUD_CFG, "w") as f:
         f.write("# Written by vxmeta-reidentify: it keeps the host name across forks.\n")
-        f.write("preserve_hostname: true\n")
+        f.write("preserve_hostname: true\nmanage_etc_hosts: false\n")
 
 
 def step_clock():
@@ -279,37 +331,59 @@ def step_clock():
     try_run("systemctl", "try-restart", "systemd-timesyncd")
 
 
+def plan(known, identity, hostname, hosts):
+    """What to do, from the identity this machine recorded last (None if it never did), the
+    one vxmeta gives now, and the host name and /etc/hosts it has.
+
+    A machine that recorded nothing but started from a point is a fork of a machine whose
+    point was captured before the agent first ran, as during its first boot: it holds its
+    origin's keys and ids, and must renew them like any fork.
+    """
+    if known is None:
+        return RENEW if identity.get("from") else FIRST_BOOT
+    if known.get("instance_id") != identity["instance_id"]:
+        return RENEW
+    if hostname != identity["hostname"] or hosts_with(hosts, identity["hostname"]) != hosts:
+        return NAME
+    return NOTHING
+
+
 def main():
     start = time.monotonic()
     log("asking vxmeta who this machine is")
     identity = identity_with_network()
+    network_ms = (time.monotonic() - start) * 1000
     known = recorded_identity()
-    if known is None:
-        # First boot: cloud-init has just made this machine's keys and ids itself.
+    with open("/etc/hosts") as f:
+        hosts = f.read()
+    action = plan(known, identity, socket.gethostname(), hosts)
+
+    if action == NOTHING:
+        log(f"still {identity['instance_id']}, nothing to renew")
+    elif action == NAME:
+        ensure_hostname(identity["hostname"])
+        log(f"set the host name back to {identity['hostname']}")
+    elif action == FIRST_BOOT:
+        # cloud-init has just made this machine's keys and ids itself.
+        ensure_hostname(identity["hostname"])
         own_hostname()
         record(identity)
         log(f"recorded {identity['instance_id']} at first boot")
-        return 0
-    if known.get("instance_id") == identity["instance_id"]:
-        if socket.gethostname() != identity["hostname"]:
-            set_hostname(identity["hostname"])
-            log(f"set the host name back to {identity['hostname']}")
-        else:
-            log(f"still {identity['instance_id']}, nothing to renew")
-        return 0
-
-    reseed_random(identity)
-    renew_machine_id()
-    renew_ssh_host_keys()
-    set_hostname(identity["hostname"])
-    own_hostname()
-    step_clock()
-    record(identity)
-    took_ms = (time.monotonic() - start) * 1000
-    log(
-        f"{known['instance_id']} -> {identity['instance_id']} "
-        f"({socket.gethostname()}), renewed in {took_ms:.0f} ms"
-    )
+    else:
+        reseed_random(identity)
+        renew_machine_id()
+        renew_ssh_host_keys()
+        ensure_hostname(identity["hostname"])
+        own_hostname()
+        step_clock()
+        record(identity)
+        took_ms = (time.monotonic() - start) * 1000
+        was = known["instance_id"] if known else f"a point of {identity.get('from')}"
+        log(
+            f"{was} -> {identity['instance_id']} ({socket.gethostname()}), "
+            f"renewed in {took_ms:.0f} ms "
+            f"(network and vxmeta {network_ms:.0f} ms, renewing {took_ms - network_ms:.0f} ms)"
+        )
     return 0
 
 

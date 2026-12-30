@@ -29,7 +29,9 @@ jobs:
       - name: shellcheck
         run: shellcheck ci/*.sh scripts/*.sh
       - name: guest agent
-        run: python3 -m py_compile guest/vxmeta-reidentify
+        run: |
+          python3 -m py_compile guest/vxmeta-reidentify
+          python3 -m unittest discover -s guest -v
 
   e2e:
     needs: check
@@ -64,3 +66,8 @@ jobs:
           sudo journalctl --no-pager -n 200 -u 'virtax-*' || true
           sudo tail -n 100 /var/lib/virtax/services/host/vxmeta/log || true
           sudo dmesg | tail -60
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: consoles-${{ matrix.format }}-${{ strategy.job-index }}
+          path: console-*.log

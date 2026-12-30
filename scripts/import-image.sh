@@ -15,10 +15,10 @@ set -euo pipefail
 readonly url=${1:?usage: import-image.sh URL NAME [GIB]}
 readonly name=${2:?usage: import-image.sh URL NAME [GIB]}
 readonly gib=${3:-10}
-# The download goes to a scratch disk of its own size, so the maker tells the two apart by
-# size; the maker's own boot disk is only as large as the alpine image.
-readonly scratch_gib=4
-((gib != scratch_gib)) || { echo "the image disk must not be ${scratch_gib} GiB" >&2; exit 2; }
+# The download goes to a scratch disk one GiB larger than the image disk: a qcow2 image
+# that fits the image disk as raw fits there, and the maker tells the two apart by size.
+# The maker's own boot disk is only as large as the alpine image.
+readonly scratch_gib=$((gib + 1))
 
 disk=$(vx disk create "${gib}G" --name "$name" --json | jq -r .id)
 scratch=$(vx disk create "${scratch_gib}G" --name "$name-scratch" --json | jq -r .id)
