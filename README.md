@@ -4,8 +4,6 @@ A metadata service for [virtax](https://github.com/boxd-sh/virtax). Stock cloud 
 themselves up from it at first boot, as on a public cloud, and every fork of a machine gets
 an identity of its own.
 
-[![ci](https://github.com/Pradumnasaraf/vxmeta/actions/workflows/ci.yml/badge.svg)](https://github.com/Pradumnasaraf/vxmeta/actions/workflows/ci.yml)
-
 ## The problem
 
 - **An `efi` machine boots knowing nothing.** Today each one needs a cloud-init seed ISO
@@ -43,7 +41,7 @@ flowchart LR
 | - | - | - |
 | Set up a new `efi` machine | write a seed ISO for that machine, upload it to a public address, make a disk from it, attach it ([docs](https://docs.virtax.dev/build/efi.md)) | attach a copy of the one shared seed |
 | Boot stock Ubuntu (qcow2) | convert it elsewhere, then serve it from a public address | `scripts/import-image.sh`, inside the cluster |
-| A fork's machine id, SSH host keys, host name | the origin's ([docs](https://docs.virtax.dev/build/fork.md)) | its own, renewed in about 2 s |
+| A fork's machine id, SSH host keys, host name | the origin's ([docs](https://docs.virtax.dev/build/fork.md)) | its own, renewed in 1 to 3 s |
 | A fork's random numbers, without `vmgenid` | the origin's: two forks made the same SSH host key in CI | reseeded from 256 bits of host entropy |
 | A fork's new network card | left down: the first-boot configuration matches the origin's card | brought up, and kept up across reboots |
 
@@ -51,10 +49,11 @@ Measured on every change, on a real single-node cluster in CI:
 
 | | Debian 12 | Ubuntu 24.04 |
 | - | - | - |
-| Stock image, create to SSH | 13.6 s | 21.8 s |
+| Stock image, create to SSH | 11.3 s | 25.3 s |
 | Forks with their own instance id, machine id, SSH host key and host name | ✓ | ✓ |
-| Fork renews its identity in | about 2 s | about 2 s |
+| Fork renews its identity in | 1.2 to 2.0 s, once 6.6 s | 2.4 to 2.7 s |
 | Fork of a fork, and a rebooted fork keeps its identity | ✓ | ✓ |
+| Rebooted fork, back on SSH in | 12.1 s | 23.4 s |
 
 ## Quick start
 
@@ -131,8 +130,7 @@ at a private address works.
 
 ## How it works
 
-<details>
-<summary><b>First boot</b>, step by step</summary>
+### First boot
 
 ```mermaid
 sequenceDiagram
@@ -167,10 +165,7 @@ command line or SMBIOS, and boots with no data at all when it finds one on a dis
 also serves `/nocloud/meta-data` for setups that can pass
 `ds=nocloud;s=http://169.254.169.254/nocloud/` that way.
 
-</details>
-
-<details>
-<summary><b>A fork</b>, step by step</summary>
+### A fork
 
 ```mermaid
 sequenceDiagram
@@ -203,15 +198,10 @@ sequenceDiagram
 6. Then it writes a new `/etc/machine-id`, makes new SSH host keys, sets the host name and
    `/etc/hosts` to the fork's name, steps the clock and records the new identity.
 
-</details>
-
 ## How it is checked
 
-<details>
-<summary><b>CI</b>: a real virtax cluster on a GitHub-hosted runner</summary>
-
-GitHub's runners have KVM and a recent enough kernel for a single-node cluster.
-`.github/workflows/ci.yml`, for Debian 12 and Ubuntu 24.04 in parallel:
+Every change runs on a real single-node virtax cluster, on a GitHub-hosted runner with KVM.
+`.github/workflows/ci.yml` does this for Debian 12 and Ubuntu 24.04 in parallel:
 
 1. `ci/cluster-up.sh` installs virtax on the runner.
 2. `ci/vxmeta-up.sh` builds the image, serves it from a registry on the runner and adds
@@ -228,10 +218,7 @@ The timings go to the job summary. Unit tests cover the HTTP answers and the use
 taken before the agent ran, fork of a fork, reboot, rename, along with the network file
 and the agent's boot ordering (`python3 -m unittest discover -s guest`).
 
-</details>
-
-<details>
-<summary><b>Trade-offs</b></summary>
+## Trade-offs
 
 - **The agent comes in through user-data**, as a Python script with no dependencies,
   since every image with cloud-init has Python 3. An image without cloud-init gets nothing.
@@ -251,8 +238,6 @@ and the agent's boot ordering (`python3 -m unittest discover -s guest`).
 - **Checked on Debian 12 and Ubuntu 24.04, on one node.** Other images with cloud-init,
   systemd and Python 3 should work the same, and a cluster runs one vxmeta per worker, but
   neither has been run.
-
-</details>
 
 <details>
 <summary><b>Layout</b></summary>
