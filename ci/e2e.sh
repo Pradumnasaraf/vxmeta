@@ -95,7 +95,9 @@ seed1=$(vx disk copy "$seed" --name web-1-seed --json | jq -r .id)
 vx disk wait "$boot"
 vx disk wait "$seed1"
 start=$(now)
-origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 2 --memory 2G \
+# A fork has its point's size. The runner gives machines about 7.6 GiB, so the origin, its
+# forks and the jump machine fit at 1 GiB each.
+origin=$(vx machine create "$boot" --kind efi --name web-1 --cpus 1 --memory 1G \
 	--block "seed=$seed1" --net "eth0=$net" --wait --json | jq -r .id)
 record_console "$origin"
 at=$(address "$origin")
@@ -107,6 +109,8 @@ read -r o_instance o_machine_id o_key o_host < <(facts "$at")
 [[ $o_instance == "$origin" ]] || fail "web-1: instance id $o_instance, want $origin"
 [[ $o_host == web-1 ]] || fail "web-1: host name $o_host"
 on "$at" 'ls /sys/bus/acpi/drivers/vmgenid/ 2>/dev/null | grep : || echo "no vmgenid device bound"'
+# What the image runs its network with, for reading a fork's failure against.
+on "$at" 'networkctl list --no-pager 2>/dev/null; ls /etc/netplan /etc/systemd/network /etc/network/interfaces.d 2>/dev/null; sudo cat /etc/netplan/*.yaml 2>/dev/null' || true
 endgroup
 
 group "capture"
