@@ -35,6 +35,24 @@ jobs:
     needs: check
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: Debian 12
+            url: https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw
+            format: raw
+            user: debian
+          - image: Ubuntu 24.04
+            url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+            format: qcow2
+            user: ubuntu
+    name: e2e (${{ matrix.image }})
+    env:
+      IMAGE_NAME: ${{ matrix.image }}
+      IMAGE_URL: ${{ matrix.url }}
+      FORMAT: ${{ matrix.format }}
+      GUEST_USER: ${{ matrix.user }}
     steps:
       - uses: actions/checkout@v5
       - run: ./ci/cluster-up.sh

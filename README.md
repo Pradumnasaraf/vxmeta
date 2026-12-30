@@ -64,7 +64,10 @@ It formats a 64 MiB disk as FAT with the label `CIDATA` and writes one `meta-dat
 `seedfrom: http://169.254.169.254/nocloud/`. The disk is written inside the cluster by a
 short-lived busybox machine, so nothing has to be put at a public address.
 
-**3. Boot any cloud image** with a copy of it:
+**3. Boot any cloud image** with a copy of it. A raw image comes straight from its URL. A
+qcow2 image, as Ubuntu publishes, goes through `scripts/import-image.sh URL NAME [GIB]`,
+which converts it inside the cluster onto a new disk, since `vx disk from-url` stores bytes
+as they come and fetches only from public addresses:
 
 ```bash
 BOOT=$(vx disk from-url https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw --json | jq -r .id)
@@ -81,7 +84,8 @@ kernel to run a single-node cluster:
 1. `ci/cluster-up.sh` installs virtax on the runner.
 2. `ci/vxmeta-up.sh` builds vxmeta's image, serves it from a registry on the runner and adds
    the host service.
-3. `ci/e2e.sh` boots stock Debian 12 with the shared seed, checks that it took its name,
+3. `ci/e2e.sh` boots a stock cloud image with the shared seed, once for Debian 12 and once
+   for Ubuntu 24.04, checks that it took its name,
    keys and instance id from vxmeta, captures a point, starts forks from it, and checks
    that every fork has its own instance id, machine id, SSH host key and host name. The
    timings go to the job summary.
@@ -121,6 +125,7 @@ Unit tests cover the HTTP answers, profile choice and the user-data document:
 | `internal/hostedpb` | generated from `proto/`, the part of virtax's `Hosted` service vxmeta calls |
 | `guest` | the agent installed in every machine |
 | `scripts/make-seed.sh` | makes the shared seed disk |
+| `scripts/import-image.sh` | makes a bootable disk from a qcow2 cloud image, inside the cluster |
 | `ci` | the end-to-end check on a runner |
 
 ## License
