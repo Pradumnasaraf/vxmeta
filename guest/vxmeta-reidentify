@@ -170,9 +170,12 @@ def run(*command):
 
 
 def try_run(*command):
-    """Run a command that only applies to some images, such as a service that may not
-    be installed."""
-    subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Run a command that only applies to some images, such as chronyc or a service that
+    may not be installed. A command the image does not have is skipped."""
+    if shutil.which(command[0]) is None:
+        return
+    subprocess.run(command, check=False, timeout=30,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def renew_machine_id():
@@ -192,6 +195,9 @@ def renew_machine_id():
 
 
 def renew_ssh_host_keys():
+    if not os.path.isdir(SSH_DIR) or shutil.which("ssh-keygen") is None:
+        log("no OpenSSH in this image, no host keys to renew")
+        return
     for name in os.listdir(SSH_DIR):
         if name.startswith("ssh_host_") and ("_key" in name):
             os.remove(os.path.join(SSH_DIR, name))
@@ -201,7 +207,12 @@ def renew_ssh_host_keys():
 
 
 def set_hostname(hostname):
-    run("hostnamectl", "set-hostname", hostname)
+    if shutil.which("hostnamectl"):
+        run("hostnamectl", "set-hostname", hostname)
+    else:
+        with open("/etc/hostname", "w") as f:
+            f.write(hostname + "\n")
+        socket.sethostname(hostname)
     with open("/etc/hosts") as f:
         lines = f.read().splitlines()
     lines = [line for line in lines if not line.startswith("127.0.1.1")]
